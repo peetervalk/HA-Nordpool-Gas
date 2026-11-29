@@ -25,14 +25,14 @@
         "data": {
           "transfer_day": "Day rate (EUR/MWh)",
           "transfer_night": "Night rate (EUR/MWh)",
-          "transfer_day_start": "Day starts at (hour 0\u201323)",
-          "transfer_day_end": "Day ends at (hour 0\u201323)",
+          "transfer_day_start": "Day starts at (hour 0–23)",
+          "transfer_day_end": "Day ends at (hour 0–23)",
           "transfer_weekends_night": "Weekends always use night rate"
         }
       }
     },
     "abort": {
-      "already_configured": "Nordpool & EEX Spot Prices is already configured"
+      "already_configured": "Nordpool & EEX Spot Prices is already configured for this region"
     }
   },
   "options": {
@@ -59,8 +59,8 @@
         "data": {
           "transfer_day": "Day rate (EUR/MWh)",
           "transfer_night": "Night rate (EUR/MWh)",
-          "transfer_day_start": "Day starts at (hour 0\u201323)",
-          "transfer_day_end": "Day ends at (hour 0\u201323)",
+          "transfer_day_start": "Day starts at (hour 0–23)",
+          "transfer_day_end": "Day ends at (hour 0–23)",
           "transfer_weekends_night": "Weekends always use night rate"
         }
       }

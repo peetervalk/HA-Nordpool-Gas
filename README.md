@@ -38,7 +38,18 @@ The Gas Price sensor's `gas_series` attribute lists `[epoch_seconds, price]` row
 
 ## Installation
 
-### HACS (recommended)
+[![Open your Home Assistant instance and open this repository in the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=peetervalk&repository=HA-Nordpool-Gas&category=integration)
+
+The button opens this repository in the Marketplace on Home Assistant 2026.11 and later, and in HACS on older versions.
+
+### Marketplace (Home Assistant 2026.11 and later)
+
+1. Go to **Settings → Marketplace** and select **Add from link** in the upper right
+2. Under **GitHub link**, enter `peetervalk/HA-Nordpool-Gas` and select **Add**. Adding a repository from a link needs the Marketplace's GitHub connection
+3. On the repository page select **Install**, check the version and select **Install** again
+4. The setup wizard opens when the installation finishes. If you close it, go to **Settings → Devices & Services → Add Integration** and search for **Nordpool & EEX Spot Prices**
+
+### HACS (Home Assistant 2026.5 to 2026.10)
 
 1. In Home Assistant go to **HACS → Integrations → ⋮ → Custom repositories**
 2. Add `https://github.com/peetervalk/HA-Nordpool-Gas` as category **Integration**
