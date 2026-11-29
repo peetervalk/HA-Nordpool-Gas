@@ -303,7 +303,7 @@ class _GasPrices:
     Each successful fetch refreshes every gas day the file has a price for. A failed
     fetch, or a day the file does not price, keeps what was remembered. Prices are looked
     up by gas day, so at local midnight tomorrow's price becomes today's and is never
-    shown for the day after. Days before today are dropped.
+    shown for the day after. Yesterday is kept for current(); older days are dropped.
     """
 
     def __init__(self, client: EexGasClient, hub: Hub) -> None:
@@ -313,8 +313,9 @@ class _GasPrices:
         self._log = _FetchLog("Gas price")
 
     async def async_update(self, today: date, now_ts: int) -> None:
-        """Fetch the hub's file and remember its prices for today onwards."""
-        for day in [day for day in self._days if day < today]:
+        """Fetch the hub's file and remember its prices from yesterday onwards."""
+        yesterday = today - timedelta(days=1)
+        for day in [day for day in self._days if day < yesterday]:
             del self._days[day]
         try:
             rows = await self._client.async_get_prices(self._hub)
@@ -323,12 +324,27 @@ class _GasPrices:
             return
         self._log.success()
         for day, price in _gas_prices_by_day(rows).items():
-            if day >= today:
+            if day >= yesterday:
                 self._days[day] = (price, now_ts)
 
     def get(self, day: date) -> tuple[float, int] | None:
         """Return (EUR/MWh, fetched at in epoch seconds) for a gas day, or None if unknown."""
         return self._days.get(day)
+
+    def current(self, today: date) -> tuple[date, float, int] | None:
+        """Return (gas day, EUR/MWh, fetched at) of the price to show today, or None.
+
+        That is today's gas day, or yesterday's until today's has traded. EEX lists a
+        gas day at 0 until its first trade, which on a thin hub can come well after
+        local midnight. Yesterday's gas day runs until 06:00 CET today, so until then
+        its price is the one in force, and after that the latest traded one. Older
+        days are never used.
+        """
+        for day in (today, today - timedelta(days=1)):
+            held = self._days.get(day)
+            if held is not None:
+                return (day, *held)
+        return None
 
 
 def _build_gas_series(
@@ -407,14 +423,15 @@ async def async_setup_entry(
         def _to_gas_price(raw: float) -> float:
             return round((raw + gas_excise) * (100 + vat) / 100, 2)
 
-        gas_today = gas.get(today)
+        gas_current = gas.current(today)
         gas_next = gas.get(tomorrow)
-        gas_now = _to_gas_price(gas_today[0]) if gas_today else None
-        gas_fresh_at = gas_today[1] if gas_today else None
+        gas_now = _to_gas_price(gas_current[1]) if gas_current else None
+        gas_fresh_at = gas_current[2] if gas_current else None
         gas_tomorrow = _to_gas_price(gas_next[0]) if gas_next else None
 
         return {
             "gas_now": gas_now,
+            "gas_day": gas_current[0].isoformat() if gas_current else None,
             "gas_tomorrow": gas_tomorrow,
             "gas_series": _build_gas_series(gas_now, gas_tomorrow, today),
             "gas_fresh_at": gas_fresh_at,
@@ -576,4 +593,5 @@ class SpotPriceSensor(CoordinatorEntity, SensorEntity):
         elif self._description.key == "gas_now":
             attrs["gas_tomorrow"] = data.get("gas_tomorrow")
             attrs["gas_series"] = data.get("gas_series")
+            attrs["gas_day"] = data.get("gas_day")
         return attrs

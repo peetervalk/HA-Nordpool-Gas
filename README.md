@@ -24,11 +24,13 @@ Three sensor entities are created per configured integration entry:
 |---|---|---|
 | `Electricity Price 15min` | Current 15-min slot price (EUR/MWh) | `electricity_rows_today`, `electricity_rows_tomorrow`, `hourly_today`, `hourly_tomorrow`, `hourly_rows_today`, `hourly_rows_tomorrow`, `tomorrow_valid`, `updated_at` |
 | `Electricity Price Hourly` | Hourly average of the four 15-min prices (EUR/MWh) | `hourly_today`, `hourly_tomorrow`, `hourly_rows_today`, `hourly_rows_tomorrow`, `tomorrow_valid`, `updated_at` |
-| `Gas Price` | Today's gas price (EUR/MWh) | `gas_tomorrow`, `gas_series`, `updated_at` |
+| `Gas Price` | Today's gas price (EUR/MWh) | `gas_day`, `gas_tomorrow`, `gas_series`, `updated_at` |
 
 All prices include VAT and any configured network transfer fees.
 
 `tomorrow_valid` turns true once Nord Pool has published tomorrow's electricity prices, usually around 13:00 CET. Before that, `electricity_rows_tomorrow` already holds tomorrow's first hour, because local midnight in the Baltics and Finland falls at 23:00 CET on the previous day, inside a delivery day that is already published. `gas_tomorrow` is empty until EEX has a price for tomorrow's gas day.
+
+The Gas Price sensor switches to the new gas day's price at local midnight. EEX lists a gas day at 0 until its first trade, which on a thin hub such as LVA-EST can come well after local midnight, especially after a weekend. Until then the sensor keeps showing yesterday's gas-day price. That gas day runs until 06:00 CET (07:00 in the Baltics and Finland), so its price is still the one in force overnight. `gas_day` names the gas day whose price is shown, as an ISO date. Older prices are never shown, so if a gas day never trades, the sensor reports unavailable from the next local midnight until the new gas day trades.
 
 Hourly electricity prices come in two shapes. `hourly_today` and `hourly_tomorrow` map the hour number (0–23) to its price, which is convenient for looking up a given hour. `hourly_rows_today` and `hourly_rows_tomorrow` list `[epoch_seconds, price]` rows, one per clock hour at the start of that hour, which suits charts. On the days the clocks change, the row lists hold 23 or 25 rows. The hour-number maps have no entry for the skipped hour in spring, and in autumn their entry for the repeated hour is the average of both passes.
 
@@ -109,4 +111,4 @@ No parameters required.
 
 The `electricity_rows_today` and `hourly_today` attributes on the 15-min sensor contain full day arrays, which are useful for energy automations.
 
-> **Gas Price availability:** the gas sensor reports unavailable if no fresh price has been received for more than one hour. This can happen on days when EEX publishes late or during connectivity issues. Electricity sensors remain available and keep using the prices already fetched for today and tomorrow — electricity prices are published once per day and do not change. If fetching keeps failing until those prices run out, the electricity sensors report `unknown` until the next successful fetch.
+> **Gas Price availability:** the gas sensor reports unavailable if no fresh price has been received for more than one hour, or if neither today's nor yesterday's gas day has a price. This can happen on days when EEX publishes late or during connectivity issues. Electricity sensors remain available and keep using the prices already fetched for today and tomorrow — electricity prices are published once per day and do not change. If fetching keeps failing until those prices run out, the electricity sensors report `unknown` until the next successful fetch.

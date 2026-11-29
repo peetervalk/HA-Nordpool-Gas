@@ -42,7 +42,7 @@ from custom_components.ha_nordpool_gas.sensor import (
     _make_transfer_fn,
     _rows_to_list,
 )
-from custom_components.ha_nordpool_gas.eexgas import EexGasConnectionError, GasDayPrice, Hub
+from custom_components.ha_nordpool_gas.eexgas import EexGasConnectionError, GasDayPrice, Hub, parse_ngp_csv
 
 TALLINN = ZoneInfo("Europe/Tallinn")
 
@@ -195,6 +195,7 @@ def test_transfer_fn_day_night_weekend_not_forced():
 # _gas_prices_by_day
 # ---------------------------------------------------------------------------
 
+GAS_DAY_BEFORE = date(2024, 6, 13)
 GAS_YESTERDAY = date(2024, 6, 14)
 GAS_TODAY = date(2024, 6, 15)
 GAS_TOMORROW = date(2024, 6, 16)
@@ -244,16 +245,23 @@ def _gas_after_update(client: _FakeGasClient, today: date = GAS_TODAY, now_ts: i
     return gas
 
 
-def test_gas_prices_remembers_today_and_tomorrow_with_fetch_time():
+def test_gas_prices_remembers_yesterday_to_tomorrow_with_fetch_time():
     client = _FakeGasClient(
-        _gas_rows((GAS_YESTERDAY, 40.0), (GAS_TODAY, 45.5), (GAS_TOMORROW, 46.0), (GAS_DAY_AFTER, 0.0))
+        _gas_rows(
+            (GAS_DAY_BEFORE, 39.0),
+            (GAS_YESTERDAY, 40.0),
+            (GAS_TODAY, 45.5),
+            (GAS_TOMORROW, 46.0),
+            (GAS_DAY_AFTER, 0.0),
+        )
     )
     gas = _gas_after_update(client)
 
+    assert gas.get(GAS_YESTERDAY) == (40.0, 1000)
     assert gas.get(GAS_TODAY) == (45.5, 1000)
     assert gas.get(GAS_TOMORROW) == (46.0, 1000)
     assert gas.get(GAS_DAY_AFTER) is None
-    assert gas.get(GAS_YESTERDAY) is None
+    assert gas.get(GAS_DAY_BEFORE) is None
 
 
 def test_gas_prices_failed_fetch_keeps_prices_and_their_fetch_time():
@@ -284,9 +292,19 @@ def test_gas_prices_tomorrow_becomes_today_at_midnight_even_if_the_fetch_fails()
     client.result = EexGasConnectionError("Connection reset by peer")
     asyncio.run(gas.async_update(GAS_TOMORROW, 2000))
 
-    assert gas.get(GAS_TOMORROW) == (46.0, 1000)
-    assert gas.get(GAS_TODAY) is None  # yesterday by now
+    assert gas.current(GAS_TOMORROW) == (GAS_TOMORROW, 46.0, 1000)
     assert gas.get(GAS_DAY_AFTER) is None
+
+
+def test_gas_prices_drops_days_before_yesterday_even_if_the_fetch_fails():
+    client = _FakeGasClient(_gas_rows((GAS_YESTERDAY, 40.0), (GAS_TODAY, 45.5)))
+    gas = _gas_after_update(client)
+
+    client.result = EexGasConnectionError("Connection reset by peer")
+    asyncio.run(gas.async_update(GAS_TOMORROW, 2000))
+
+    assert gas.get(GAS_YESTERDAY) is None
+    assert gas.get(GAS_TODAY) == (45.5, 1000)
 
 
 def test_gas_prices_tomorrow_is_not_carried_to_the_next_day():
@@ -321,6 +339,62 @@ def test_gas_prices_logs_a_failure_once(caplog):
         (logging.WARNING, "Gas price fetch failed, keeping the last known prices: Connection reset by peer"),
         (logging.DEBUG, "Gas price fetch still failing: Connection reset by peer"),
     ]
+
+
+# ---------------------------------------------------------------------------
+# _GasPrices.current
+# ---------------------------------------------------------------------------
+
+# LVA-EST_NGP_15_Mins.csv as served at 00:00 CET on Monday 30/11/2026 (01:00 in Tallinn).
+# Nobody had traded gas day 30/11 yet, so EEX listed it at 0. FIN and LTU had prices for it.
+LVA_EST_UNTRADED_MONDAY = parse_ngp_csv(
+    "﻿Gasday;IndexValue (€/MWh);IndexVolume (MWh);Status;Timestamp (CET/CEST)\n"
+    "28/11/2026;88.215;9965;Final NGP;30/11/2026 00:00\n"
+    "29/11/2026;88.493;3762;Temporary NGP;30/11/2026 00:00\n"
+    "30/11/2026;0;0;Temporary NGP;30/11/2026 00:00\n"
+    "01/12/2026;0;0;Temporary NGP;30/11/2026 00:00\n"
+)
+SUNDAY = date(2026, 11, 29)
+MONDAY = date(2026, 11, 30)
+TUESDAY = date(2026, 12, 1)
+
+
+def test_gas_current_is_todays_gas_day_once_traded():
+    gas = _gas_after_update(_FakeGasClient(_gas_rows((GAS_YESTERDAY, 40.0), (GAS_TODAY, 45.5))))
+
+    assert gas.current(GAS_TODAY) == (GAS_TODAY, 45.5, 1000)
+
+
+def test_gas_current_keeps_yesterdays_price_until_today_has_traded():
+    """The sensor went unavailable at local midnight because Monday's gas day was still at 0."""
+    client = _FakeGasClient(LVA_EST_UNTRADED_MONDAY)
+    gas = _gas_after_update(client, today=MONDAY)
+
+    assert gas.current(MONDAY) == (SUNDAY, 88.493, 1000)
+
+    client.result = _gas_rows((SUNDAY, 88.5), (MONDAY, 89.1), (TUESDAY, 0.0))
+    asyncio.run(gas.async_update(MONDAY, 1900))
+
+    assert gas.current(MONDAY) == (MONDAY, 89.1, 1900)
+
+
+def test_gas_current_carries_yesterday_over_midnight_even_if_the_fetch_fails():
+    client = _FakeGasClient(LVA_EST_UNTRADED_MONDAY)
+    gas = _gas_after_update(client, today=SUNDAY)  # 23:45 on Sunday
+
+    client.result = EexGasConnectionError("Connection reset by peer")
+    asyncio.run(gas.async_update(MONDAY, 1900))  # 00:00 on Monday
+
+    assert gas.current(MONDAY) == (SUNDAY, 88.493, 1000)
+
+
+def test_gas_current_never_falls_back_further_than_yesterday():
+    client = _FakeGasClient(LVA_EST_UNTRADED_MONDAY)
+    gas = _gas_after_update(client, today=MONDAY)
+
+    asyncio.run(gas.async_update(TUESDAY, 1900))  # Monday never traded
+
+    assert gas.current(TUESDAY) is None
 
 
 # ---------------------------------------------------------------------------
@@ -972,13 +1046,14 @@ def test_gas_sensor_exposes_gas_series_without_recording_it():
     sensor = SpotPriceSensor(None, "entry", "Spot Price", gas_description)
     series = _build_gas_series(45.5, 46.0, date(2024, 6, 15))
     sensor.coordinator = SimpleNamespace(
-        data={"updated_at": 1718450000, "gas_tomorrow": 46.0, "gas_series": series}
+        data={"updated_at": 1718450000, "gas_day": "2024-06-15", "gas_tomorrow": 46.0, "gas_series": series}
     )
 
     assert sensor.extra_state_attributes == {
         "updated_at": 1718450000,
         "gas_tomorrow": 46.0,
         "gas_series": series,
+        "gas_day": "2024-06-15",
     }
     assert "gas_series" in SpotPriceSensor._unrecorded_attributes
 
