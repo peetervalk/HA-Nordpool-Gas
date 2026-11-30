@@ -18,7 +18,7 @@ Electricity sensors switch to the new price exactly at **:00, :15, :30 and :45**
 
 ## Entities
 
-Three sensor entities are created per configured integration entry:
+Each configured integration entry creates up to three sensor entities: the two electricity sensors if electricity prices are switched on, and the gas sensor if gas prices are:
 
 | Entity | State | Attributes |
 |---|---|---|
@@ -67,20 +67,31 @@ The button opens this repository in the Marketplace on Home Assistant 2026.11 an
 
 Setup is done through UI.
 
-### Setup wizard — step 1: General settings
+### Setup wizard — step 1: Region and prices
 
 | Field | Description | Default |
 |---|---|---|
 | Region | Price area — Estonia, Latvia, Finland or Lithuania | Estonia |
-| VAT (%) | Applied to both electricity and gas prices | 24.0 |
-| Gas excise duty (EUR/MWh) | Fixed excise added to the raw gas price | 0.0 |
-| Network transfer fee type | How the electricity network tariff is included — see below | None |
+| Electricity prices (Nord Pool) | Create the two electricity sensors | On |
+| Gas prices (EEX) | Create the gas sensor | On |
+
+At least one of the two must be on. If you already get Nord Pool prices from Home Assistant's built-in [Nord Pool integration](https://www.home-assistant.io/integrations/nordpool/), switch electricity off and use this integration for gas only. Nord Pool is then never asked for prices.
+
+### Setup wizard — step 2: Price settings
+
+Only the fields for the prices switched on are shown.
+
+| Field | Shown for | Description | Default |
+|---|---|---|---|
+| VAT (%) | Both | Applied to electricity and gas prices | 24.0 |
+| Gas excise duty (EUR/MWh) | Gas | Fixed excise added to the raw gas price | 0.0 |
+| Network transfer fee type | Electricity | How the electricity network tariff is included — see below | None |
 
 Add all costs excluding VAT.
 
-### Setup wizard — step 2: Transfer fees (conditional)
+### Setup wizard — step 3: Transfer fees (conditional)
 
-Selecting **None** skips this step. The other two modes add a second page:
+Selecting **None**, or switching electricity off, skips this step. The other two modes add a third page:
 
 **Fixed rate** — one fee applied to all hours:
 
@@ -102,7 +113,7 @@ Selecting **None** skips this step. The other two modes add a second page:
 
 ### Reconfiguring after installation
 
-Open **Settings → Devices & Services**, find the Nordpool & EEX Spot Prices entry and click **Configure** to update VAT, gas excise duty or transfer fee settings. HA will reload the integration automatically.
+Open **Settings → Devices & Services**, find the Nordpool & EEX Spot Prices entry and click **Configure** to switch electricity or gas prices on or off, or to update VAT, gas excise duty or transfer fee settings. HA will reload the integration automatically. Switching prices off removes their sensors; switching them back on recreates them with the same entity IDs, as long as no other entity has taken those IDs in the meantime.
 
 > **Region cannot be changed after setup.** To switch region, remove the existing entry and add a new one. Multiple entries (one per region) are supported simultaneously.
 
@@ -110,7 +121,7 @@ Open **Settings → Devices & Services**, find the Nordpool & EEX Spot Prices en
 
 ### `ha_nordpool_gas.refresh`
 
-Forces an immediate fetch of gas prices, and of any electricity prices still missing, for all Nordpool & EEX Spot Prices instances, bypassing the normal schedule. Useful after a connectivity issue or for automations that need an up-to-date value on demand.
+Forces an immediate fetch of gas prices, and of any electricity prices still missing, for all Nordpool & EEX Spot Prices instances that have those prices switched on, bypassing the normal schedule. Useful after a connectivity issue or for automations that need an up-to-date value on demand.
 
 ```yaml
 action: ha_nordpool_gas.refresh

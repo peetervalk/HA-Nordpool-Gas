@@ -13,7 +13,11 @@ from pynordpool import NordPoolEmptyResponseError, NordPoolError
 
 import homeassistant.util.dt as dt_util
 
+from custom_components.ha_nordpool_gas import sensor as sensor_module
 from custom_components.ha_nordpool_gas.const import (
+    CONF_AREA,
+    CONF_ELECTRICITY,
+    CONF_GAS,
     CONF_TRANSFER_DAY,
     CONF_TRANSFER_DAY_END,
     CONF_TRANSFER_DAY_START,
@@ -41,6 +45,7 @@ from custom_components.ha_nordpool_gas.sensor import (
     _GasPrices,
     _make_transfer_fn,
     _rows_to_list,
+    _sources_on,
 )
 from custom_components.ha_nordpool_gas.eexgas import EexGasConnectionError, GasDayPrice, Hub, parse_ngp_csv
 
@@ -1072,3 +1077,151 @@ def test_electricity_sensors_expose_hourly_rows_without_recording_them(key):
     assert attrs["hourly_rows_today"] == hourly_rows
     assert attrs["hourly_rows_tomorrow"] == []
     assert {"hourly_rows_today", "hourly_rows_tomorrow"} <= SpotPriceSensor._unrecorded_attributes
+
+
+# ---------------------------------------------------------------------------
+# Choosing which prices to set up
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        ({}, {CONF_ELECTRICITY, CONF_GAS}),  # entry made before the choice existed
+        ({CONF_ELECTRICITY: True, CONF_GAS: True}, {CONF_ELECTRICITY, CONF_GAS}),
+        ({CONF_ELECTRICITY: False, CONF_GAS: True}, {CONF_GAS}),
+        ({CONF_ELECTRICITY: True, CONF_GAS: False}, {CONF_ELECTRICITY}),
+    ],
+)
+def test_sources_on(config, expected):
+    assert _sources_on(config) == expected
+
+
+def test_every_sensor_belongs_to_a_price_source():
+    assert {d.key: d.source for d in SENSORS} == {
+        "electricity_15min": CONF_ELECTRICITY,
+        "electricity_hourly": CONF_ELECTRICITY,
+        "gas_now": CONF_GAS,
+    }
+
+
+class _FakeCoordinator:
+    """Runs its update method on every refresh, as DataUpdateCoordinator does."""
+
+    def __init__(self, hass, *, logger, name, update_interval, update_method) -> None:
+        self.data = None
+        self._update_method = update_method
+
+    async def async_refresh(self) -> None:
+        self.data = await self._update_method()
+
+
+class _FakeEexGasClient:
+    def __init__(self) -> None:
+        self.requested: list[Hub] = []
+
+    async def async_get_prices(self, hub: Hub) -> list[GasDayPrice]:
+        self.requested.append(hub)
+        return []
+
+
+class _FakeEntityRegistry:
+    def __init__(self, entity_ids: dict[str, str]) -> None:
+        self._entity_ids = entity_ids  # unique_id -> entity_id
+        self.removed: list[str] = []
+
+    def async_get_entity_id(self, domain: str, platform: str, unique_id: str) -> str | None:
+        return self._entity_ids.get(unique_id)
+
+    def async_remove(self, entity_id: str) -> None:
+        self.removed.append(entity_id)
+
+
+def _set_up_entry(monkeypatch, data: dict, options: dict | None = None) -> SimpleNamespace:
+    """Run the sensor platform's async_setup_entry with fake clients and HA helpers.
+
+    The entity registry already holds all three sensors, as after a setup with both prices on.
+    """
+    nord_pool = _FakeNordPoolClient({})
+    eex = _FakeEexGasClient()
+    registry = _FakeEntityRegistry(
+        {f"ha_nordpool_gas_entry_{d.key}": f"sensor.spot_prices_{d.key}" for d in SENSORS}
+    )
+    timers: list[str] = []
+
+    def _track_time_change(hass, action, **kwargs):
+        timers.append(action.__name__)
+        return lambda: None
+
+    monkeypatch.setattr(sensor_module, "DataUpdateCoordinator", _FakeCoordinator)
+    monkeypatch.setattr(sensor_module, "NordPoolClient", lambda session: nord_pool)
+    monkeypatch.setattr(sensor_module, "EexGasClient", lambda session: eex)
+    monkeypatch.setattr(sensor_module, "async_get_clientsession", lambda hass: None)
+    monkeypatch.setattr(sensor_module, "async_track_time_change", _track_time_change)
+    monkeypatch.setattr(sensor_module, "er", SimpleNamespace(async_get=lambda hass: registry))
+
+    async def _run_in_executor(func, *args):
+        return func(*args)
+
+    hass = SimpleNamespace(
+        data={},
+        services=SimpleNamespace(has_service=lambda domain, service: True),
+        async_add_executor_job=_run_in_executor,
+    )
+    entry = SimpleNamespace(
+        entry_id="entry",
+        title="Spot Prices (EE)",
+        data={CONF_AREA: "ee", **data},
+        options=options or {},
+        async_on_unload=lambda callback: None,
+    )
+    sensors: list[SpotPriceSensor] = []
+    asyncio.run(sensor_module.async_setup_entry(hass, entry, sensors.extend))
+    return SimpleNamespace(
+        sensors=[sensor._description.key for sensor in sensors],
+        nord_pool_asked=bool(nord_pool.requested),
+        eex_asked=bool(eex.requested),
+        timers=timers,
+        removed=registry.removed,
+    )
+
+
+_ELECTRICITY_TIMERS = ["_handle_quarter", "_handle_electricity_fetch"]
+
+
+def test_entry_made_before_the_choice_existed_sets_up_both_prices(monkeypatch):
+    result = _set_up_entry(monkeypatch, data={})
+
+    assert result.sensors == ["electricity_15min", "electricity_hourly", "gas_now"]
+    assert result.nord_pool_asked and result.eex_asked
+    assert result.timers == [*_ELECTRICITY_TIMERS, "_handle_gas_update"]
+    assert result.removed == []
+
+
+def test_gas_only_never_asks_nord_pool_and_removes_the_electricity_sensors(monkeypatch):
+    result = _set_up_entry(monkeypatch, data={CONF_ELECTRICITY: False, CONF_GAS: True})
+
+    assert result.sensors == ["gas_now"]
+    assert not result.nord_pool_asked
+    assert result.eex_asked
+    assert result.timers == ["_handle_gas_update"]
+    assert result.removed == ["sensor.spot_prices_electricity_15min", "sensor.spot_prices_electricity_hourly"]
+
+
+def test_electricity_only_never_asks_eex_and_removes_the_gas_sensor(monkeypatch):
+    result = _set_up_entry(monkeypatch, data={CONF_ELECTRICITY: True, CONF_GAS: False})
+
+    assert result.sensors == ["electricity_15min", "electricity_hourly"]
+    assert result.nord_pool_asked
+    assert not result.eex_asked
+    assert result.timers == _ELECTRICITY_TIMERS
+    assert result.removed == ["sensor.spot_prices_gas_now"]
+
+
+def test_options_override_the_prices_chosen_at_setup(monkeypatch):
+    result = _set_up_entry(
+        monkeypatch, data={CONF_ELECTRICITY: True, CONF_GAS: True}, options={CONF_ELECTRICITY: False, CONF_GAS: True}
+    )
+
+    assert result.sensors == ["gas_now"]
+    assert not result.nord_pool_asked

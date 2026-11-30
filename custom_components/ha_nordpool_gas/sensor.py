@@ -7,6 +7,7 @@ import time
 
 import aiohttp
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Callable
@@ -17,6 +18,7 @@ from homeassistant.components.sensor import SensorEntity, SensorStateClass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 import homeassistant.util.dt as dt_util
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -25,6 +27,8 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpda
 
 from .const import (
     CONF_AREA,
+    CONF_ELECTRICITY,
+    CONF_GAS,
     CONF_GAS_EXCISE,
     CONF_TRANSFER_DAY,
     CONF_TRANSFER_DAY_END,
@@ -35,6 +39,8 @@ from .const import (
     CONF_TRANSFER_WEEKENDS_NIGHT,
     CONF_VAT,
     DEFAULT_AREA,
+    DEFAULT_ELECTRICITY,
+    DEFAULT_GAS,
     DEFAULT_GAS_EXCISE,
     DEFAULT_VAT,
     DOMAIN,
@@ -59,13 +65,27 @@ class PriceSensorDescription:
     key: str
     name: str
     data_key: str
+    source: str  # CONF_ELECTRICITY or CONF_GAS: the prices the sensor shows
 
 
 SENSORS = (
-    PriceSensorDescription("electricity_15min", "Electricity Price 15min", "electricity_15min"),
-    PriceSensorDescription("electricity_hourly", "Electricity Price Hourly", "electricity_hourly"),
-    PriceSensorDescription("gas_now", "Gas Price", "gas_now"),
+    PriceSensorDescription("electricity_15min", "Electricity Price 15min", "electricity_15min", CONF_ELECTRICITY),
+    PriceSensorDescription("electricity_hourly", "Electricity Price Hourly", "electricity_hourly", CONF_ELECTRICITY),
+    PriceSensorDescription("gas_now", "Gas Price", "gas_now", CONF_GAS),
 )
+
+
+def _sources_on(config: Mapping[str, Any]) -> set[str]:
+    """Return the price sources switched on: CONF_ELECTRICITY, CONF_GAS or both.
+
+    Entries made before the sources could be switched off have neither key and get both.
+    """
+    defaults = {CONF_ELECTRICITY: DEFAULT_ELECTRICITY, CONF_GAS: DEFAULT_GAS}
+    return {source for source, default in defaults.items() if config.get(source, default)}
+
+
+def _unique_id(entry_id: str, key: str) -> str:
+    return f"{DOMAIN}_{entry_id}_{key}"
 
 
 def _delivery_dates(first_day: date, last_day: date) -> list[date]:
@@ -374,6 +394,9 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     config = {**entry.data, **entry.options}
+    sources = _sources_on(config)
+    electricity_on = CONF_ELECTRICITY in sources
+    gas_on = CONF_GAS in sources
     area = config.get(CONF_AREA, DEFAULT_AREA)
     vat = float(config.get(CONF_VAT, DEFAULT_VAT))
     gas_excise = float(config.get(CONF_GAS_EXCISE, DEFAULT_GAS_EXCISE))
@@ -464,9 +487,15 @@ async def async_setup_entry(
             return False
 
     async def _async_refresh() -> None:
-        """Fetch whatever is due now and rebuild every sensor's data."""
-        await asyncio.gather(_async_fetch_electricity(), gas_coordinator.async_refresh())
-        await electricity_coordinator.async_refresh()
+        """Fetch whatever is due now for the prices switched on and rebuild their sensors' data."""
+        fetches = []
+        if electricity_on:
+            fetches.append(_async_fetch_electricity())
+        if gas_on:
+            fetches.append(gas_coordinator.async_refresh())
+        await asyncio.gather(*fetches)
+        if electricity_on:
+            await electricity_coordinator.async_refresh()
 
     async def _handle_quarter(_now=None):
         # A new 15-min slot has started: switch to its price from the prices held.
@@ -483,16 +512,20 @@ async def async_setup_entry(
     # that all ask it on the hour, and gas 5-59 seconds after each quarter-hour.
     fetch_at = random.randint(11 * 60, 14 * 60)  # seconds into the quarter
     gas_second = random.randint(5, 59)
-    for cancel in (
-        async_track_time_change(hass, _handle_quarter, minute=QUARTER_MINUTES, second=0),
-        async_track_time_change(
-            hass,
-            _handle_electricity_fetch,
-            minute=[minute + fetch_at // 60 for minute in QUARTER_MINUTES],
-            second=fetch_at % 60,
-        ),
-        async_track_time_change(hass, _handle_gas_update, minute=QUARTER_MINUTES, second=gas_second),
-    ):
+    timers = []
+    if electricity_on:
+        timers += [
+            async_track_time_change(hass, _handle_quarter, minute=QUARTER_MINUTES, second=0),
+            async_track_time_change(
+                hass,
+                _handle_electricity_fetch,
+                minute=[minute + fetch_at // 60 for minute in QUARTER_MINUTES],
+                second=fetch_at % 60,
+            ),
+        ]
+    if gas_on:
+        timers.append(async_track_time_change(hass, _handle_gas_update, minute=QUARTER_MINUTES, second=gas_second))
+    for cancel in timers:
         entry.async_on_unload(cancel)
 
     hass.data.setdefault(DOMAIN, {})
@@ -512,15 +545,21 @@ async def async_setup_entry(
 
     await _async_refresh()
 
+    # Remove the sensors of prices switched off in the options, so they do not linger
+    # as entities no longer provided. Switching the prices back on recreates them.
+    registry = er.async_get(hass)
+    for description in SENSORS:
+        if description.source not in sources:
+            entity_id = registry.async_get_entity_id("sensor", DOMAIN, _unique_id(entry.entry_id, description.key))
+            if entity_id is not None:
+                registry.async_remove(entity_id)
+
+    coordinators = {CONF_ELECTRICITY: electricity_coordinator, CONF_GAS: gas_coordinator}
     async_add_entities(
         [
-            SpotPriceSensor(
-                gas_coordinator if description.key == "gas_now" else electricity_coordinator,
-                entry.entry_id,
-                entry.title,
-                description,
-            )
+            SpotPriceSensor(coordinators[description.source], entry.entry_id, entry.title, description)
             for description in SENSORS
+            if description.source in sources
         ]
     )
 
@@ -550,7 +589,7 @@ class SpotPriceSensor(CoordinatorEntity, SensorEntity):
         super().__init__(coordinator)
         self._description = description
         self._attr_name = f"{base_name} {description.name}"
-        self._attr_unique_id = f"{DOMAIN}_{entry_id}_{description.key}"
+        self._attr_unique_id = _unique_id(entry_id, description.key)
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry_id)},
             name=base_name,

@@ -6,6 +6,16 @@
         "title": "Set up Nordpool & EEX Spot Prices",
         "data": {
           "area": "Region",
+          "electricity": "Electricity prices (Nord Pool)",
+          "gas": "Gas prices (EEX)"
+        },
+        "data_description": {
+          "electricity": "Leave unticked if you already get Nord Pool prices from Home Assistant's built-in Nord Pool integration"
+        }
+      },
+      "settings": {
+        "title": "Price settings",
+        "data": {
           "vat": "VAT (%)",
           "gas_excise": "Gas excise duty (EUR/MWh)",
           "transfer_mode": "Network transfer fee type"
@@ -31,6 +41,9 @@
         }
       }
     },
+    "error": {
+      "no_prices_selected": "Select electricity prices, gas prices or both"
+    },
     "abort": {
       "already_configured": "Nordpool & EEX Spot Prices is already configured for this region"
     }
@@ -38,7 +51,15 @@
   "options": {
     "step": {
       "init": {
-        "title": "Update Nordpool & EEX Spot Prices settings",
+        "title": "Update Nordpool & EEX Spot Prices",
+        "description": "Unticking prices removes their sensors. Ticking them again brings the sensors back.",
+        "data": {
+          "electricity": "Electricity prices (Nord Pool)",
+          "gas": "Gas prices (EEX)"
+        }
+      },
+      "settings": {
+        "title": "Price settings",
         "data": {
           "vat": "VAT (%)",
           "gas_excise": "Gas excise duty (EUR/MWh)",
@@ -64,6 +85,9 @@
           "transfer_weekends_night": "Weekends always use night rate"
         }
       }
+    },
+    "error": {
+      "no_prices_selected": "Select electricity prices, gas prices or both"
     }
   }
 }

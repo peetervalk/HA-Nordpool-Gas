@@ -21,6 +21,8 @@ TRANSFER_MODE_DAY_NIGHT = "day_night"
 
 # Config entry keys
 CONF_AREA = "area"
+CONF_ELECTRICITY = "electricity"
+CONF_GAS = "gas"
 CONF_VAT = "vat"
 CONF_GAS_EXCISE = "gas_excise"
 CONF_TRANSFER_MODE = "transfer_mode"
@@ -32,6 +34,9 @@ CONF_TRANSFER_DAY_END = "transfer_day_end"
 CONF_TRANSFER_WEEKENDS_NIGHT = "transfer_weekends_night"
 
 # Defaults
+# Both prices are on for entries made before they could be switched off.
+DEFAULT_ELECTRICITY = True
+DEFAULT_GAS = True
 DEFAULT_TRANSFER_MODE = TRANSFER_MODE_NONE
 DEFAULT_TRANSFER_FIXED = 0.0
 DEFAULT_TRANSFER_DAY = 0.0
